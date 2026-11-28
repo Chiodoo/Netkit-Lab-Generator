@@ -133,8 +133,8 @@ const transit = () => lab({
 
 	// loopback
 	expect(l => b1(l).routing.loopback.ip = "1.1.1", /^error: b1: loopback '1.1.1' is not an address/);
-	expect(l => b1(l).routing.loopback.ip = "2.2.2.2", /^error: address 2.2.2.2 is used more than once: b1 lo:0, b2 lo:0/);
-	expect(l => b1(l).routing.loopback.ip = "100.0.1.1", /^error: address 100.0.1.1 is used more than once: b1 eth1, b1 lo:0/);
+	expect(l => b1(l).routing.loopback.ip = "2.2.2.2", /^error: address 2.2.2.2 is used more than once: b1 lo:1, b2 lo:1/);
+	expect(l => b1(l).routing.loopback.ip = "100.0.1.1", /^error: address 100.0.1.1 is used more than once: b1 eth1, b1 lo:1/);
 	expect(l => b1(l).routing.rip.connected = false, /^warning: b1: the loopback 1.1.1.1 is used for iBGP by b1 \(neighbor 2.2.2.2\), b2 but no rip\/ospf network contains it and there is no redistribute connected/);
 	{	// a network statement or the free text carry it too
 		const l = transit();
@@ -277,7 +277,7 @@ const session = (sim, a, b) => sim.sessions.find(s => s.ends.length == 2 && s.en
 	ctx.migrateBgpAs(l.labInfo);
 	assert.deepEqual(lint(l), [], "Check Lab finds nothing in the example");
 	const f = files(l);
-	assert.ok(f["a1.startup"].includes("ip address add 1.1.1.1/32 dev lo:0\n"));
+	assert.ok(f["a1.startup"].includes("ip address add 1.1.1.1/32 dev lo:1\n"));
 	assert.ok(f["a1/etc/frr/frr.conf"].includes("\tredistribute connected\n\tredistribute bgp route-map eBGP\n"));
 	assert.ok(f["b1/etc/frr/frr.conf"].includes("\tredistribute connected route-map connected-e1\n\tredistribute bgp route-map eBGP\n"));
 	assert.ok(f["b1/etc/frr/frr.conf"].includes("\tneighbor 2.2.2.2 remote-as 200\n\tneighbor 2.2.2.2 update-source 2.2.2.1\n\tneighbor 2.2.2.2 next-hop-self\n\tneighbor 2.2.2.2 description router b2 (iBGP)\n"));

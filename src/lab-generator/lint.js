@@ -60,7 +60,7 @@ function lintLab(netkit, bgpAs) {
 	netkit.forEach(function (m, idx) {
 		if (!hasIps(m)) return;
 		let list = ifaces(m).map(i => ({ c: parseCidr(i.ip || ""), eth: i.eth.number, domain: i.eth.domain })).concat(startupAddresses(m));
-		if (loopbackIp(m)) list.push({ c: parseCidr(loopbackIp(m) + "/32"), eth: "lo:0", domain: "" });
+		if (loopbackIp(m)) list.push({ c: parseCidr(loopbackIp(m) + "/32"), eth: "lo:1", domain: "" });
 		for (let a of list) {
 			if (!a.c) continue;
 			let ip = ipToString(a.c.addr);
@@ -343,7 +343,7 @@ function lintLab(netkit, bgpAs) {
 				add("error", idx, what + ": no machine has this address" + (remote.loopback ? " (it is not the loopback of any router)" : ""));
 				continue;
 			}
-			if (remote.loopback && o.eth != "lo:0") add("warning", idx, what + ": Peer via loopback, but " + ip + " is " + where(o) + ", not a loopback");
+			if (remote.loopback && o.eth != "lo:1") add("warning", idx, what + ": Peer via loopback, but " + ip + " is " + where(o) + ", not a loopback");
 			if (o.idx == idx) {
 				add("error", idx, what + ": this is an address of " + n + " itself");
 				continue;
@@ -366,7 +366,7 @@ function lintLab(netkit, bgpAs) {
 
 			let ebgp = remote.as != bgp.as;
 			// next-hop-self: the routes learned via eBGP would be announced with a next hop on the peering LAN
-			let viaLo = o.eth == "lo:0" || (loopbackIp(m) && remote.updateSource == loopbackIp(m));
+			let viaLo = o.eth == "lo:1" || (loopbackIp(m) && remote.updateSource == loopbackIp(m));
 			if (!ebgp && viaLo && !remote.nextHopSelf && !new RegExp("neighbor " + ip.replace(/\./g, "\\.") + " next-hop-self").test(free)
 				&& bgp.remote.some(x => x && x.neighbor && validAsn(x.as) && validAsn(bgp.as) && asn(x.as) != asn(bgp.as)))
 				add("warning", idx, what + ": iBGP session between loopbacks without next-hop-self: " + name(peer) + " gets the routes learned via eBGP with their peering LAN as next hop, reachable only if the IGP carries it");

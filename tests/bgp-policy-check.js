@@ -171,10 +171,10 @@ assert.ok(!/prefix-list|route-map|access-list/.test(Object.values(lab.file).join
 	r1.routing.loopback = { en: true, ip: "2.2.2.2" };
 	r2.routing.loopback = { en: true, ip: "3.3.3.3/32" };
 	const files = ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file;
-	assert.match(files["r1.startup"], /dev eth\d+\nip address add 2.2.2.2\/32 dev lo:0\n/);
-	assert.ok(files["r2.startup"].includes("ip address add 3.3.3.3/32 dev lo:0\n"));
+	assert.match(files["r1.startup"], /dev eth\d+\nip address add 2.2.2.2\/32 dev lo:1\n/);
+	assert.ok(files["r2.startup"].includes("ip address add 3.3.3.3/32 dev lo:1\n"));
 	r1.routing.loopback.ip = "2.2.2";
-	assert.ok(!ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r1.startup"].includes("lo:0"), "invalid loopback not generated");
+	assert.ok(!ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r1.startup"].includes("lo:1"), "invalid loopback not generated");
 	r1.routing.loopback.ip = "2.2.2.2";
 	let s = ctx.labSuggestions(cfg.netkit);
 	const i2 = cfg.netkit.indexOf(r2);

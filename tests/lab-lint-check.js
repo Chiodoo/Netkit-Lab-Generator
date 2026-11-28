@@ -41,8 +41,8 @@ expect(n => machine(n, "r1").interfaces.if[1].eth.domain = "g", /^warning: colli
 
 /* loopback */
 expect(n => machine(n, "r1").routing.loopback = { en: true, ip: "300.1.1.1" }, /^error: r1: loopback '300.1.1.1' is not an address/);
-expect(n => machine(n, "r1").routing.loopback = { en: true, ip: "50.1.2.2" }, /^error: address 50.1.2.2 is used more than once: r1 lo:0, r2 eth0|^error: address 50.1.2.2 is used more than once: r2 eth0, r1 lo:0/);
-expect(n => { machine(n, "r1").routing.loopback = { en: true, ip: "9.9.9.9" }; machine(n, "r2").routing.loopback = { en: true, ip: "9.9.9.9" }; }, /^error: address 9.9.9.9 is used more than once: r1 lo:0, r2 lo:0/);
+expect(n => machine(n, "r1").routing.loopback = { en: true, ip: "50.1.2.2" }, /^error: address 50.1.2.2 is used more than once: r1 lo:1, r2 eth0|^error: address 50.1.2.2 is used more than once: r2 eth0, r1 lo:1/);
+expect(n => { machine(n, "r1").routing.loopback = { en: true, ip: "9.9.9.9" }; machine(n, "r2").routing.loopback = { en: true, ip: "9.9.9.9" }; }, /^error: address 9.9.9.9 is used more than once: r1 lo:1, r2 lo:1/);
 
 /* BGP neighbors */
 expect(n => machine(n, "r1").routing.bgp.remote[1].neighbor = "50.1.2.3", /^error: r1 neighbor 50.1.2.3: no machine has this address/);

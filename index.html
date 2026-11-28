@@ -456,7 +456,7 @@
 									<p>
 										<label class="plain"><input type="checkbox" title="loopback"
 											data-ng-model="machine.routing.loopback.en" data-ng-change="graphChanged()" /> Insert loopback</label>
-										<input type="text" class="form-control" placeholder="2.2.2.2" title="always /32: ip address add &lt;ip&gt;/32 dev lo:0"
+										<input type="text" class="form-control" placeholder="2.2.2.2" title="always /32: ip address add &lt;ip&gt;/32 dev lo:1"
 											data-ng-show="machine.routing.loopback.en" data-ng-change="graphChanged()" data-ng-model-options="{allowInvalid: true}"
 											pattern="((^|\.)((25[0-5])|(2[0-4]\d)|(1\d\d)|([1-9]?\d))){4}(/32)?$"
 											data-ng-model="machine.routing.loopback.ip" />

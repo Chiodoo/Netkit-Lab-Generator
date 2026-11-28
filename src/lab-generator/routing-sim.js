@@ -46,7 +46,7 @@ function simMachines(netkit, bgpAs, down, warnings) {
 			let c = parseCidr(i.ip || "");
 			if (c && i.eth.domain) M.addrs.push({ ip: c.addr, c: simNet(c), dev: "eth" + i.eth.number, domain: i.eth.domain });
 		}
-		if (loopbackIp(m)) M.addrs.push({ ip: parseIp(loopbackIp(m)), c: simNet(parseCidr(loopbackIp(m) + "/32")), dev: "lo:0", domain: "" });
+		if (loopbackIp(m)) M.addrs.push({ ip: parseIp(loopbackIp(m)), c: simNet(parseCidr(loopbackIp(m) + "/32")), dev: "lo:1", domain: "" });
 		for (let a of startupAddresses(m))
 			M.addrs.push({ ip: a.c.addr, c: simNet(a.c), dev: /^\d+$/.test(a.eth) ? "eth" + a.eth : a.eth, domain: a.domain });
 		for (let a of M.addrs) a.up = !a.domain || !down.domains[a.domain];
