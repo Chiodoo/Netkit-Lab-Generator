@@ -163,6 +163,7 @@ app.controller("nc", function ($location, $anchorScroll, $scope, $timeout) {
 	$scope.NEIGHBOR_POLICY_CMDS = NEIGHBOR_POLICY_CMDS;
 	$scope.ROUTE_MAP_MATCHES = ROUTE_MAP_MATCHES;
 	$scope.ROUTE_MAP_SETS = ROUTE_MAP_SETS;
+	$scope.REDISTRIBUTE = REDISTRIBUTE;
 	$scope.DIRECTIONS = ["in", "out"];
 
 	// networks and neighbor IPs offered by the <datalist>s, auto-generated policies and lab problems,
@@ -174,6 +175,8 @@ app.controller("nc", function ($location, $anchorScroll, $scope, $timeout) {
 		$scope.auto = netkit.map(m => m.type == "router" && m.routing.bgp.en ? autoSessions(m, bgpAs) : []);
 		$scope.auto.forEach((list, i) => list.forEach(s => s.explain = autoExplain(netkit[i], s)));
 		$scope.autoPreview = netkit.map((m, i) => $scope.auto[i].length ? autoPreview(m, $scope.auto[i]) : "");
+		$scope.ebgpRed = netkit.map(m => m.type == "router" ? ebgpRedistribution(m) : {});
+		$scope.ebgpRed.forEach((red, i) => red.preview = red.active ? ebgpRedistributionPreview(netkit[i], red) : "");
 		$scope.issues = lintLab(netkit, bgpAs);
 		$scope.asIssueList = bgpAsIssues(netkit, bgpAs);	// with the quiet ones, hidden in Check Lab
 		$scope.lintErrors = $scope.issues.filter(i => i.level == "error").length;
@@ -259,7 +262,7 @@ app.controller("nc", function ($location, $anchorScroll, $scope, $timeout) {
 	// one route-map per direction: the manual one goes (deleted too if nothing else uses it), the generated one is applied
 	$scope.replaceManual = function (machine, s) {
 		let bgp = machine.routing.bgp, manual = s.conflict;
-		let alone = policyReferences(bgp, manual).length == 1;
+		let alone = policyReferences(machine.routing, manual).length == 1;
 		if (!confirm("Remove route-map " + manual.name + " from neighbor " + s.remote.neighbor + " " + s.dir
 			+ (alone ? " and delete it (nothing else uses it)" : "") + ", then apply " + s.policy.name + "?")) return;
 		s.remote.apply["route-map"][s.dir] = null;
@@ -281,7 +284,7 @@ app.controller("nc", function ($location, $anchorScroll, $scope, $timeout) {
 	};
 
 	$scope.removePolicy = function (machine, policy) {
-		let refs = policyReferences(machine.routing.bgp, policy);
+		let refs = policyReferences(machine.routing, policy);
 		if (refs.length) {
 			alert("Cannot delete " + policy.type + " " + policy.name + ", it is used by:\n- " + refs.join("\n- ") + "\nRemove these references first.");
 		} else if (confirm("Are you sure you want to remove the " + policy.type + " " + policy.name + "?")) {
@@ -319,10 +322,40 @@ app.controller("nc", function ($location, $anchorScroll, $scope, $timeout) {
 	$scope.policyRuleWarning = policyRuleWarning;
 	$scope.policyRuleExplain = (machine, policy, rule) => policyRuleExplain(machine.routing.bgp.policies, policy, rule);
 	$scope.neighborPolicyError = neighborPolicyError;
-	$scope.matchListType = match => ROUTE_MAP_MATCHES.find(d => d.match == match).type;
+	$scope.matchListType = match => matchDef({ match: match }).type;
+	$scope.matchPlaceholder = match => matchDef({ match: match }).placeholder;
+	// the policies row of a router: route-maps are used by BGP neighbors and by redistribute statements
+	$scope.graphChanged = () => changed = true;
+
+	/* ---------- iBGP over loopbacks ---------- */
+
+	$scope.loopbackIp = loopbackIp;
+	$scope.isIbgp = (machine, remote) => validAsn(remote.as) && validAsn(machine.routing.bgp.as) && asn(remote.as) == asn(machine.routing.bgp.as);
+	// "router r3 (iBGP)" when the neighbor is the loopback of a router of the AS and there is no description yet
+	$scope.fillDescription = function (mIdx, remote) {
+		let lo = remote.loopback && !remote.description && ($scope.suggest.loopbacks[mIdx] || []).find(l => l.value == remote.neighbor);
+		if (lo) remote.description = "router " + lo.name + " (iBGP)";
+	};
+	// preset: update-source = own loopback and next-hop-self; unticking takes them back
+	$scope.peerViaLoopback = function (machine, mIdx, remote) {
+		let lo = loopbackIp(machine);
+		if (remote.loopback) {
+			remote.updateSource = lo;
+			remote.nextHopSelf = true;
+			$scope.fillDescription(mIdx, remote);
+		} else {
+			if (remote.updateSource == lo) remote.updateSource = "";
+			remote.nextHopSelf = false;
+		}
+	};
+	$scope.hasPolicies = m => m.type == "router" && (m.routing.bgp.en || m.routing.rip.en || m.routing.ospf.en);
+	// unticking a redistribute statement also drops its route-map, so it no longer blocks deleting the route-map
+	$scope.redistToggle = function (cfg, src) {
+		if (!cfg[src] && cfg.rmap) cfg.rmap[src] = null;
+	};
 	$scope.setPlaceholder = set => ROUTE_MAP_SETS.find(d => d.set == set).placeholder;
 
-	/* ---------- BGP Mode in the Topology tab (logic in bgp-sim.js) ---------- */
+	/* ---------- Routing Mode in the Topology tab (logic in routing-sim.js) ---------- */
 
 	// what is marked down lives only here: it is not exported with the configuration
 	$scope.SIM_NOTE = SIM_NOTE;
@@ -331,17 +364,19 @@ app.controller("nc", function ($location, $anchorScroll, $scope, $timeout) {
 	$scope.simRun = function () {
 		let s = $scope.sim;
 		if (!s.on) {
-			$scope.simResult = $scope.simView = $scope.simTable = null;
-			bgpHighlight(null);
+			$scope.simResult = $scope.simView = $scope.simTable = $scope.simRib = $scope.simReach = null;
+			routingHighlight(null);
 			return;
 		}
-		let r = $scope.simResult = bgpSimulate($scope.netkit, $scope.labInfo.bgpAs, { down: s.down });
+		let r = $scope.simResult = routingSimulate($scope.netkit, $scope.labInfo.bgpAs, { down: s.down });
 		$scope.simRouters = r.machines.filter(M => M.router).map(M => M.name);
-		$scope.simBgpRouters = r.routers.map(M => M.name);
+		$scope.simMachineNames = r.machines.map(M => M.name);
+		$scope.simReach = routingSimReachability(r);
 		$scope.simDomains = [].concat(...r.machines.map(M => M.addrs.map(a => a.domain))).filter((d, i, a) => d && a.indexOf(d) == i).sort();
-		$scope.simView = bgpSimQuery(r, s);
+		$scope.simView = routingSimQuery(r, s);
 		$scope.simTable = s.selected && r.byName[s.selected] && r.byName[s.selected].eff ? bgpSimTable(r, s.selected) : null;
-		bgpHighlight($scope.simView.graph);
+		$scope.simRib = s.selected ? routingSimRib(r, s.selected) : null;
+		routingHighlight($scope.simView.graph);
 	};
 
 	$scope.simToggle = function () {
@@ -370,9 +405,16 @@ app.controller("nc", function ($location, $anchorScroll, $scope, $timeout) {
 		$scope.simRun();
 	};
 
+	// a cell of the reachability matrix: hop by hop from its machine to its address
+	$scope.simPing = function (name, ip) {
+		$scope.sim.source = name;
+		$scope.sim.dest = ip;
+		$scope.simRun();
+	};
+
 	$scope.simSessionsDown = () => ($scope.simResult ? $scope.simResult.sessions.filter(s => !s.up).length : 0);
 
-	bgpGraphClick = function (params) {
+	routingGraphClick = function (params) {
 		let id = params.nodes[0];
 		if (!$scope.sim.on || !id || !/^machine-/.test(id)) return;
 		$scope.$apply(() => $scope.simSelect(id.slice("machine-".length)));

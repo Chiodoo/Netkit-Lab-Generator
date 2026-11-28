@@ -19,18 +19,31 @@ var NEIGHBOR_POLICY_CMDS = [
 	{ cmd: "filter-list", type: "as-path" }
 ];
 
+// type: the kind of list the match takes, null for a plain value (placeholder)
 var ROUTE_MAP_MATCHES = [
 	{ match: "ip address prefix-list", type: "prefix-list" },
 	{ match: "ip address", type: "access-list" },
-	{ match: "as-path", type: "as-path" }
+	{ match: "as-path", type: "as-path" },
+	{ match: "ip next-hop prefix-list", type: "prefix-list" },
+	{ match: "ip next-hop", type: "access-list" },
+	{ match: "interface", type: null, placeholder: "eth0" }
 ];
 
 var ROUTE_MAP_SETS = [
 	{ set: "local-preference", placeholder: "200" },
 	{ set: "metric", placeholder: "10" },
 	{ set: "as-path prepend", placeholder: "10 10 10" },
-	{ set: "community", placeholder: "200:11111" }
+	{ set: "community", placeholder: "200:11111" },
+	{ set: "metric-type", placeholder: "type-1" },
+	{ set: "tag", placeholder: "10" }
 ];
+
+// redistribute <source> [route-map NAME] of each routing block, in the order the generator writes them
+var REDISTRIBUTE = {
+	rip: ["connected", "ospf", "bgp", "static"],
+	ospf: ["connected", "rip", "bgp", "static"],
+	bgp: ["connected", "static", "rip", "ospf"]
+};
 
 var MAX_UINT32 = 4294967295;
 
@@ -45,11 +58,30 @@ function migrateBgpPolicies(machine) {
 	let bgp = machine && machine.routing && machine.routing.bgp;
 	if (!bgp) return;
 	if (!Array.isArray(bgp.policies)) bgp.policies = [];
+	if (bgp.ebgpToIgp === undefined) bgp.ebgpToIgp = false;	// configurations from before it existed keep their behavior
 	for (let remote of bgp.remote || []) {
 		if (remote && !remote.apply) remote.apply = emptyApply();
 		if (remote && !remote.pref) remote.pref = defaultLinkPref();
 		if (remote && !remote.auto) remote.auto = { in: "", out: "" };
+		if (remote && remote.updateSource === undefined) Object.assign(remote, { updateSource: "", nextHopSelf: false, loopback: false });
 	}
+	if (!machine.routing.loopback || typeof machine.routing.loopback != "object") machine.routing.loopback = { en: false, ip: "" };
+	for (let p in REDISTRIBUTE) {
+		let cfg = machine.routing[p];
+		if (cfg && (!cfg.rmap || typeof cfg.rmap != "object")) cfg.rmap = {};
+	}
+}
+
+function matchDef(m) {
+	return ROUTE_MAP_MATCHES.find(d => d.match == m.match) || null;
+}
+
+// the list a match uses, or its plain value (match interface)
+function matchValue(policies, m) {
+	let def = matchDef(m);
+	if (!def.type) return String(m.value || "").trim();
+	let list = findPolicy(policies, m.value, def.type);
+	return list && list.name;
 }
 
 /* -------------------- addresses -------------------- */
@@ -69,6 +101,14 @@ function ipToString(n) {
 	return [n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255].join(".");
 }
 
+// the loopback address of a router ("2.2.2.2", always /32), "" if it has none or it is not a valid address
+function loopbackIp(m) {
+	let lo = m && m.type == "router" && m.routing && m.routing.loopback;
+	if (!lo || !lo.en) return "";
+	let ip = String(lo.ip || "").trim().replace(/\/32$/, "");
+	return parseIp(ip) === null ? "" : ip;
+}
+
 function parseCidr(s) {
 	let parts = String(s).trim().split("/");
 	if (parts.length != 2 || !/^\d{1,2}$/.test(parts[1]) || +parts[1] > 32) return null;
@@ -77,6 +117,11 @@ function parseCidr(s) {
 	let len = +parts[1];
 	let mask = len == 0 ? 0 : (0xFFFFFFFF << (32 - len)) >>> 0;
 	return { addr: addr, len: len, net: (addr & mask) >>> 0 };
+}
+
+function cidrContains(c, ip) {
+	let mask = c.len == 0 ? 0 : (0xFFFFFFFF << (32 - c.len)) >>> 0;
+	return ((ip & mask) >>> 0) == c.net;
 }
 
 function cidrNetwork(s) {
@@ -149,6 +194,10 @@ function setValueError(set) {
 			return isUint(v, MAX_UINT32) ? "" : "a number between 0 and " + MAX_UINT32;
 		case "as-path prepend":
 			return v && v.split(/\s+/).every(t => isUint(t, MAX_UINT32) && +t > 0) ? "" : "one or more AS numbers, e.g. 10 10 10";
+		case "metric-type":
+			return v == "type-1" || v == "type-2" ? "" : "type-1 or type-2";
+		case "tag":
+			return isUint(v, MAX_UINT32) ? "" : "a number between 0 and " + MAX_UINT32;
 		case "community":
 			return v && v.split(/\s+/).every(t => /^(no-export|no-advertise|local-AS|internet|additive|none)$/.test(t)
 				|| (/^(\d+):(\d+)$/.test(t) && t.split(":").every(n => +n <= 65535))) ? "" : "AA:NN values, e.g. 200:11111";
@@ -158,8 +207,12 @@ function setValueError(set) {
 
 function routeMapRuleError(rule, policies) {
 	for (let m of rule.matches) {
-		let def = ROUTE_MAP_MATCHES.find(d => d.match == m.match);
+		let def = matchDef(m);
 		if (!def) return "unknown match";
+		if (!def.type) {
+			if (!/^[A-Za-z0-9_.:-]+$/.test(String(m.value || "").trim())) return "match " + m.match + ": an interface name like " + def.placeholder;
+			continue;
+		}
 		let used = findPolicy(policies, m.value, def.type);
 		if (!used) return "match " + m.match + ": choose a " + def.type;
 		if (policyNameError(used)) return "match " + m.match + ": the " + def.type + " has an invalid name";
@@ -199,9 +252,14 @@ function neighborPolicyError(remote) {
 	return "";
 }
 
-// where a policy is used on its router: deleting it is blocked while this is not empty
-function policyReferences(bgp, policy) {
-	let refs = [];
+// where a policy is used on its router (machine.routing): deleting it is blocked while this is not empty
+function policyReferences(routing, policy) {
+	let bgp = routing.bgp, refs = [];
+	for (let p in REDISTRIBUTE) {
+		for (let src of REDISTRIBUTE[p]) {
+			if (policy.type == "route-map" && routing[p].rmap && routing[p].rmap[src] == policy.id) refs.push(p + " redistribute " + src);
+		}
+	}
 	for (let remote of bgp.remote || []) {
 		for (let c of NEIGHBOR_POLICY_CMDS) {
 			for (let dir of ["in", "out"]) {
@@ -213,7 +271,7 @@ function policyReferences(bgp, policy) {
 	for (let p of bgp.policies || []) {
 		if (p.type != "route-map") continue;
 		for (let rule of p.rules) {
-			if (rule.matches.some(m => m.value == policy.id)) refs.push("route-map " + p.name + " seq " + rule.seq);
+			if (rule.matches.some(m => m.value == policy.id && matchDef(m) && matchDef(m).type == policy.type)) refs.push("route-map " + p.name + " seq " + rule.seq);
 		}
 	}
 	return refs;
@@ -242,7 +300,7 @@ function policyRuleExplain(policies, policy, rule) {
 		case "route-map": {
 			// same kind of match: OR, different kinds: AND
 			let groups = ROUTE_MAP_MATCHES.map(def => rule.matches.filter(m => m.match == def.match)
-				.map(m => def.match + " " + findPolicy(policies, m.value, def.type).name).join(" OR "))
+				.map(m => def.match + " " + matchValue(policies, m)).join(" OR "))
 				.filter(g => g);
 			let what = groups.length ? "Announcements matching " + groups.map(g => groups.length > 1 && g.indexOf(" OR ") > 0 ? "(" + g + ")" : g).join(" AND ") + " are"
 				: "Every announcement is";
@@ -258,6 +316,14 @@ function policyRuleExplain(policies, policy, rule) {
 
 function sortedRules(policy) {
 	return policy.rules.slice().sort((a, b) => a.seq - b.seq);
+}
+
+// right after "neighbor ... remote-as", before the description (the order of the course labs)
+function bgpNeighborSessionLines(remote) {
+	let text = "";
+	if (parseIp(remote.updateSource || "") !== null) text += "\tneighbor " + remote.neighbor + " update-source " + String(remote.updateSource).trim() + "\n";
+	if (remote.nextHopSelf) text += "\tneighbor " + remote.neighbor + " next-hop-self\n";
+	return text;
 }
 
 // inside "router bgp": must follow every "neighbor ... remote-as" statement
@@ -291,8 +357,7 @@ function policyRuleLines(policies, policy, rule, quagga) {
 				+ " " + rule.action + " " + rule.regex + "\n";
 		case "route-map":
 			return "route-map " + policy.name + " " + rule.action + " " + rule.seq + "\n"
-				+ rule.matches.map(m => "\tmatch " + m.match + " "
-					+ findPolicy(policies, m.value, ROUTE_MAP_MATCHES.find(d => d.match == m.match).type).name + "\n").join("")
+				+ rule.matches.map(m => "\tmatch " + m.match + " " + matchValue(policies, m) + "\n").join("")
 				+ rule.sets.map(s => "\tset " + s.set + " " + String(s.value).trim().split(/\s+/).join(" ") + "\n").join("");
 	}
 	return "";
@@ -320,6 +385,40 @@ function bgpPolicyDefinitions(bgp, routingSoftware) {
 	return text ? text + "!\n" : "";
 }
 
+/* -------------------- redistribution -------------------- */
+
+// the redistribute statements of a routing block (rip, ospf, bgp) of a machine: [{ src, policy (route-map or null), missing, auto }]
+// missing: a route-map is chosen but does not exist or has an invalid name, the statement is skipped
+// auto: redistribute bgp with the route-map of the eBGP-only redistribution (ebgpRedistribution in bgp-as.js)
+function redistributions(machine, proto, policies) {
+	let cfg = machine.routing[proto], red = proto != "bgp" && ebgpRedistribution(machine);
+	let auto = red && red.active && red.igps.indexOf(proto) >= 0;
+	return REDISTRIBUTE[proto].filter(src => cfg[src] || (auto && src == "bgp")).map(function (src) {
+		if (auto && src == "bgp") return { src: src, policy: red.routeMap, missing: false, auto: true };
+		let id = cfg.rmap && cfg.rmap[src], policy = findPolicy(policies, id, "route-map");
+		return { src: src, policy: policy, missing: hasValue(id) && (!policy || !!policyNameError(policy)) };
+	});
+}
+
+function redistributeLines(machine, proto, policies) {
+	return redistributions(machine, proto, policies).map(r => r.missing
+		? "\t! redistribute " + r.src + " skipped: its route-map is missing or has an invalid name\n"
+		: "\tredistribute " + r.src + (r.policy ? " route-map " + r.policy.name : "") + "\n").join("");
+}
+
+// the route-maps of the redistribute statements of the given blocks and the lists they match on
+function redistributePolicies(machine, protos, policies) {
+	let used = [], add = p => { if (p && used.indexOf(p) < 0) used.push(p); };
+	for (let proto of protos) {
+		for (let r of redistributions(machine, proto, policies)) {
+			if (!r.policy || r.missing) continue;
+			for (let rule of r.policy.rules) for (let m of rule.matches) if (matchDef(m) && matchDef(m).type) add(findPolicy(policies, m.value, matchDef(m).type));
+			add(r.policy);
+		}
+	}
+	return used;
+}
+
 /* -------------------- suggestions (avoid typos) -------------------- */
 
 // networks of the lab for <datalist id="lab-networks">, neighbors/gateways of each machine (by index)
@@ -341,6 +440,9 @@ function labSuggestions(netkit) {
 		}
 	}
 	for (let m of netkit) {
+		if (loopbackIp(m)) addNetwork(loopbackIp(m) + "/32", "loopback of " + m.name);
+	}
+	for (let m of netkit) {
 		if (m.type != "router" || !m.routing) continue;
 		for (let n of m.routing.bgp.network || []) addNetwork(n, "announced by " + m.name);
 		for (let n of m.routing.rip.network || []) addNetwork(n, "rip network of " + m.name);
@@ -348,7 +450,7 @@ function labSuggestions(netkit) {
 	}
 	addNetwork("0.0.0.0/0", "default route");
 
-	let peers = [], gateways = [];
+	let peers = [], gateways = [], loopbacks = [], own = [];
 	netkit.forEach(function (m, idx) {
 		let list = [], ips = {};
 		let add = function (ip, label) {
@@ -367,17 +469,25 @@ function labSuggestions(netkit) {
 			});
 		}
 		gateways.push(list.slice());
-		let bgp = m.type == "router" && m.routing && m.routing.bgp;
+		let bgp = m.type == "router" && m.routing && m.routing.bgp, mine = [];
 		if (bgp && bgp.en && bgp.as) {
 			netkit.forEach(function (o, j) {
 				if (j == idx || o.type != "router" || !o.routing || !o.routing.bgp.en || o.routing.bgp.as != bgp.as) return;
+				if (loopbackIp(o)) {
+					add(loopbackIp(o), o.name + " loopback (iBGP)");
+					mine.push({ value: loopbackIp(o), label: o.name + " loopback (iBGP)", name: o.name });
+				}
 				for (let i of ifaces(o)) {
 					if (i.ip) add(i.ip.split("/")[0], o.name + " eth" + i.eth.number + " (iBGP)");
 				}
 			});
 		}
 		peers.push(list);
+		loopbacks.push(mine);	// loopbacks of the other routers of the same AS
+		// the addresses of the machine itself (update-source)
+		own.push(ifaces(m).filter(i => i.ip && parseIp(i.ip.split("/")[0]) !== null).map(i => ({ value: i.ip.split("/")[0], label: "eth" + i.eth.number + " " + i.ip.split("/")[0] }))
+			.concat(loopbackIp(m) ? [{ value: loopbackIp(m), label: "loopback " + loopbackIp(m) }] : []));
 	});
 
-	return { networks: networks, peers: peers, gateways: gateways };
+	return { networks: networks, peers: peers, gateways: gateways, loopbacks: loopbacks, own: own };
 }
