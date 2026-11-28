@@ -119,6 +119,90 @@ assert.ok(old.netkit.every(m => Array.isArray(m.routing.bgp.policies)));
 lab = ctx.makeFilesStructure(old.netkit, old.labInfo);
 assert.ok(!/prefix-list|route-map|access-list/.test(Object.values(lab.file).join("")));
 
+/* route-maps on redistribute statements (RIP, OSPF, BGP) */
+{
+	const cfg = loadConfig("examples/example_bgp_policies.config");
+	const r = cfg.netkit.find(m => m.name == "r10"), routing = r.routing, pol = routing.bgp.policies;
+	const peers = { id: 901, type: "prefix-list", name: "peers", rules: [{ seq: 5, action: "permit", prefix: "50.1.10.0/24", ge: null, le: 32 }] };
+	const rm = { id: 902, type: "route-map", name: "toIgp", rules: [
+		{ seq: 10, action: "permit", matches: [{ match: "ip next-hop prefix-list", value: 901 }], sets: [{ set: "metric", value: "5" }, { set: "tag", value: "7" }] },
+		{ seq: 20, action: "permit", matches: [{ match: "interface", value: "eth1" }], sets: [{ set: "metric-type", value: "type-1" }] }] };
+	pol.push(peers, rm);
+	Object.assign(routing.rip, { en: true, network: ["50.0.0.0/8"], connected: true, bgp: true, rmap: { bgp: 902 } });
+	Object.assign(routing.ospf, { en: true, network: ["50.0.0.0/8"], connected: true, rmap: { connected: 902 } });
+	Object.assign(routing.bgp, { connected: true, rmap: { connected: 902 } });
+	let conf = ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r10/etc/frr/frr.conf"].split("\n");
+	for (const line of [
+		"\tredistribute connected", "\tredistribute bgp route-map toIgp", "\tredistribute connected route-map toIgp",
+		"ip prefix-list peers seq 5 permit 50.1.10.0/24 le 32", "route-map toIgp permit 10", "\tmatch ip next-hop prefix-list peers",
+		"\tset metric 5", "\tset tag 7", "\tmatch interface eth1", "\tset metric-type type-1"
+	]) assert.ok(conf.includes(line), "r10 misses: " + line);
+	assert.equal(conf.filter(l => l == "\tredistribute connected route-map toIgp").length, 2, "ospf and bgp");
+	assert.ok(conf.indexOf("router bgp 10") < conf.indexOf("\tredistribute connected route-map toIgp", conf.indexOf("router bgp 10")));
+	assert.deepEqual(ctx.policyReferences(routing, rm), ["rip redistribute bgp", "ospf redistribute connected", "bgp redistribute connected"]);
+	assert.deepEqual(ctx.policyReferences(routing, peers), ["route-map toIgp seq 10"]);
+	assert.equal(ctx.policyRuleExplain(pol, rm, rm.rules[1]), "Announcements matching interface eth1 are accepted with metric-type type-1 (permit, seq 20)");
+	assert.match(ctx.policyRuleError(pol, rm, { seq: 30, action: "permit", matches: [{ match: "interface", value: "" }], sets: [] }), /interface name/);
+	assert.match(ctx.policyRuleError(pol, rm, { seq: 30, action: "permit", matches: [], sets: [{ set: "metric-type", value: "3" }] }), /type-1 or type-2/);
+
+	// without bgp: only the route-maps of the redistribute statements and their lists, after the IGP blocks
+	routing.bgp.en = false;
+	conf = ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r10/etc/frr/frr.conf"];
+	assert.ok(conf.includes("route-map toIgp permit 10") && conf.includes("ip prefix-list peers seq 5"));
+	assert.ok(!conf.includes("providerIn"), "unused policies are not written without bgp");
+	assert.ok(conf.indexOf("router ospf") < conf.indexOf("ip prefix-list peers"));
+
+	// quagga: every daemon reads only its own file
+	r.routingSoftware = "quagga";
+	const files = ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file;
+	assert.match(files["r10/etc/zebra/ripd.conf"], /\tredistribute bgp route-map toIgp\n[\s\S]*ip prefix-list peers seq 5 permit 50.1.10.0\/24 le 32\n[\s\S]*route-map toIgp permit 10\n/);
+	assert.match(files["r10/etc/zebra/ospfd.conf"], /\tredistribute connected route-map toIgp\n/);
+	assert.ok(files["r10/etc/zebra/ripd.conf"].indexOf("route-map toIgp") < files["r10/etc/zebra/ripd.conf"].indexOf("log file"));
+
+	// a route-map that no longer exists: the statement is skipped, not written without it
+	routing.rip.rmap.bgp = 999;
+	assert.match(ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r10/etc/zebra/ripd.conf"], /! redistribute bgp skipped/);
+}
+
+/* loopback: startup line (the course form), suggestions */
+{
+	const cfg = loadConfig("examples/example_bgp_policies.config");
+	const r1 = cfg.netkit.find(m => m.name == "r1"), r2 = cfg.netkit.find(m => m.name == "r2");
+	r1.routing.loopback = { en: true, ip: "2.2.2.2" };
+	r2.routing.loopback = { en: true, ip: "3.3.3.3/32" };
+	const files = ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file;
+	assert.match(files["r1.startup"], /dev eth\d+\nip address add 2.2.2.2\/32 dev lo:1\n/);
+	assert.ok(files["r2.startup"].includes("ip address add 3.3.3.3/32 dev lo:1\n"));
+	r1.routing.loopback.ip = "2.2.2";
+	assert.ok(!ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r1.startup"].includes("lo:1"), "invalid loopback not generated");
+	r1.routing.loopback.ip = "2.2.2.2";
+	let s = ctx.labSuggestions(cfg.netkit);
+	const i2 = cfg.netkit.indexOf(r2);
+	assert.ok(s.networks.some(n => n.value == "2.2.2.2/32" && n.label == "loopback of r1"));
+	assert.notEqual(r1.routing.bgp.as, r2.routing.bgp.as);
+	assert.deepEqual(s.loopbacks[i2], [], "loopbacks of other ASes are not offered for iBGP");
+	r2.routing.bgp.as = r1.routing.bgp.as;
+	s = ctx.labSuggestions(cfg.netkit);
+	assert.deepEqual(s.loopbacks[i2].map(l => l.value + " " + l.name), ["2.2.2.2 r1"]);
+	assert.ok(s.peers[i2].some(p => p.value == "2.2.2.2" && p.label == "r1 loopback (iBGP)"));
+}
+
+/* iBGP over loopbacks: update-source and next-hop-self right after remote-as, before the description */
+{
+	const cfg = loadConfig("examples/example_bgp_policies.config");
+	const r1 = cfg.netkit.find(m => m.name == "r1");
+	r1.routing.loopback = { en: true, ip: "2.2.2.2" };
+	r1.routing.bgp.remote.push(Object.assign(JSON.parse(JSON.stringify(r1.routing.bgp.remote[0])),
+		{ neighbor: "3.3.3.3", as: r1.routing.bgp.as, description: "router r3 (iBGP)", updateSource: "2.2.2.2", nextHopSelf: true, loopback: true }));
+	const want = ["\tneighbor 3.3.3.3 remote-as " + r1.routing.bgp.as, "\tneighbor 3.3.3.3 update-source 2.2.2.2", "\tneighbor 3.3.3.3 next-hop-self", "\tneighbor 3.3.3.3 description router r3 (iBGP)"].join("\n") + "\n";
+	assert.ok(ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r1/etc/frr/frr.conf"].includes(want));
+	r1.routingSoftware = "quagga";
+	assert.ok(ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r1/etc/zebra/bgpd.conf"].includes(want));
+	// an imported value that is not an address is not written
+	r1.routing.bgp.remote[r1.routing.bgp.remote.length - 1].updateSource = "2.2.2.2\nip route 0.0.0.0/0 1.2.3.4";
+	assert.ok(!/update-source|ip route/.test(ctx.makeFilesStructure(cfg.netkit, cfg.labInfo).file["r1/etc/zebra/bgpd.conf"]));
+}
+
 /* suggestions: r20 peers are the routers on its collision domains */
 const sugg = ctx.labSuggestions(loadConfig("examples/example_bgp_policies.config").netkit);
 const idx = example.netkit.findIndex(m => m.name == "r20");

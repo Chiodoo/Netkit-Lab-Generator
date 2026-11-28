@@ -274,8 +274,8 @@ button {
 	margin: 0;
 }
 
-/* BGP Mode panel in the Topology tab */
-.bgp-sim {
+/* Routing Mode panel in the Topology tab */
+.routing-sim {
 	width: 45%;
 	overflow: auto;
 	padding: 6px 10px;
@@ -285,32 +285,102 @@ button {
 }
 
 /* the global .ng-scope { height: 100% } would make every row as tall as the panel */
-.bgp-sim .ng-scope {
+.routing-sim .ng-scope {
 	height: auto;
 }
 
-.bgp-sim.ng-scope {
+.routing-sim.ng-scope {
 	height: 100%;
 }
 
-.bgp-sim-dest {
+.routing-sim-dest {
 	margin: 4px 0 8px;
 }
 
-.bgp-sim label {
+.routing-sim label {
 	margin-right: 1em;
 }
 
-.bgp-sim .table {
+.routing-sim .table {
 	margin-bottom: 8px;
 }
 
-.bgp-sim .bgp-table td {
+.routing-sim .bgp-table td {
 	font-family: monospace;
 	white-space: nowrap;
 }
 
-.bgp-sim .bgp-table td:last-child {
+/* routing table and BGP table side by side when there is room */
+.routing-sim-router {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 12px;
+}
+
+.routing-sim-router > div {
+	flex: 1 1 360px;
+	min-width: 0;
+	overflow-x: auto;
+}
+
+/* reachability matrix: Okabe-Ito colors (colorblind safe) and a glyph in every cell */
+.routing-sim-reach .reach-scroll {
+	overflow: auto;
+	max-height: 60vh;
+}
+
+.routing-sim-reach table {
+	border-collapse: collapse;
+}
+
+.routing-sim-reach th {
+	font-weight: normal;
+	white-space: nowrap;
+	padding: 0 4px 0 0;
+}
+
+/* machine names stay visible while scrolling */
+.routing-sim-reach tr > th:first-child {
+	position: sticky;
+	left: 0;
+	background: #fff;
+	color: #333;	/* the global th is white on blue */
+	font-weight: bold;
+}
+
+.routing-sim-reach tr:first-child th span {
+	writing-mode: vertical-rl;
+	transform: rotate(180deg);
+}
+
+.routing-sim .reach-cell {
+	display: inline-block;
+	min-width: 16px;
+	height: 16px;
+	line-height: 16px;
+	text-align: center;
+	border: 1px solid #fff;
+	font-weight: bold;
+}
+
+.routing-sim-reach td.reach-cell {
+	display: table-cell;
+	cursor: pointer;
+}
+
+.routing-sim-reach .reach-first {
+	border-left: 2px solid #555;
+}
+
+.reach-ok { background: #0072B2; color: #fff; }
+.reach-oneway { background: #F0E442; color: #000; }
+.reach-fail { background: #D55E00; color: #fff; }
+.reach-self { background: #e5e5e5; color: #555; cursor: default !important; }
+.reach-ok-text { color: #0072B2; }
+.reach-fail-text { color: #D55E00; }
+
+.routing-sim .bgp-table td:last-child,
+.routing-sim .bgp-table td.wrap {
 	font-family: inherit;
 	white-space: normal;
 }

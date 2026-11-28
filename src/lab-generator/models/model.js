@@ -52,11 +52,14 @@ var backbone = {
 		custom: ""
 	},
 	routing: {
+		loopback: { en: false, ip: "" },	// ip address add <ip>/32 dev lo:1 in the startup, see loopbackIp in bgp-policy.js
 		rip: {
 			en: false,
 			connected: false,
 			ospf: false,
 			bgp: false,
+			static: false,
+			rmap: {},	// rmap[source] = id of the route-map of "redistribute <source>", see REDISTRIBUTE in bgp-policy.js
 			network: [""],
 			route: [""],
 			free: ""
@@ -66,6 +69,8 @@ var backbone = {
 			connected: false,
 			rip: false,
 			bgp: false,
+			static: false,
+			rmap: {},
 			if: [],
 			network: [""],
 			area: ["0.0.0.0"],
@@ -77,11 +82,20 @@ var backbone = {
 			as: "",
 			noEbgpRequiresPolicy: false,
 			noNetworkImportCheck: false,
+			ebgpToIgp: true,	// "Redistribute eBGP routes into IGP (standard)", see ebgpRedistribution in bgp-as.js
 			network: [""],
+			connected: false,	// redistribute
+			static: false,
+			rip: false,
+			ospf: false,
+			rmap: {},
 			remote: [{
 				neighbor: "",
 				as: "",
 				description: "",
+				updateSource: "",	// an address of this router
+				nextHopSelf: false,
+				loopback: false,	// "Peer via loopback": preset of updateSource (own loopback) and nextHopSelf
 				defaultOriginate: false,
 				apply: emptyApply(),	// apply[cmd][in|out] = id of a policy
 				pref: defaultLinkPref(),	// primary/backup of the eBGP session, see bgp-as.js

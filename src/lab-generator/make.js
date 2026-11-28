@@ -109,15 +109,20 @@ function makeRouterFrr(machine, lab, bgpAs) {
 			//creiamo il file di vtysh
 			lab.file[machine.name+"/etc/frr/vtysh.conf"]="service integrated-vtysh-config";
 			if (machine.routing.rip.en) {
-				makeRouterRipFrr(machine, lab);
+				makeRouterRipFrr(machine, lab, bgpAs);
 			}
 
 			if (machine.routing.ospf.en) {
-				makeRouterOspfFrr(machine, lab);
+				makeRouterOspfFrr(machine, lab, bgpAs);
 			}
 
 			if (machine.routing.bgp.en) 
 				makeBgpConfFrr(machine, lab, bgpAs);
+			else {
+				// without bgp: only the route-maps of the redistribute statements (and their lists)
+				let used = redistributePolicies(machine, ["rip", "ospf"].filter(p => machine.routing[p].en), effectiveBgp(machine, bgpAs).policies);
+				if (used.length) lab.file[machine.name + "/etc/frr/frr.conf"] += bgpPolicyDefinitions({ policies: used }, "frr").replace(/^!\n\n/, "") + "\n";
+			}
 
 			//nb: i costi vanno qui alla fine
 			if (machine.routing.ospf.en) {
@@ -138,7 +143,7 @@ function makeRouterFrr(machine, lab, bgpAs) {
 		}
 }
 
-function makeRouterRipFrr(machine, lab){
+function makeRouterRipFrr(machine, lab, bgpAs){
 	lab.file[machine.name + "/etc/frr/daemons"] += "ripd=yes\n";
 
 	lab.file[machine.name + "/etc/frr/frr.conf"] += "router rip\n";
@@ -152,16 +157,8 @@ function makeRouterRipFrr(machine, lab){
 			lab.file[machine.name + "/etc/frr/frr.conf"] += "\troute " + route + "\n";
 	}
 
-		//nb: mantenere l'ordine
-	if (machine.routing.rip.en && machine.routing.rip.connected) {
-		lab.file[machine.name + "/etc/frr/frr.conf"] += "\tredistribute connected\n";
-	}
-	if (machine.routing.rip.en && machine.routing.rip.ospf) {
-		lab.file[machine.name + "/etc/frr/frr.conf"] += "\tredistribute ospf\n";
-	}
-	if (machine.routing.rip.en && machine.routing.rip.bgp) {
-		lab.file[machine.name + "/etc/frr/frr.conf"] += "\tredistribute bgp\n";
-	}
+	//nb: mantenere l'ordine (REDISTRIBUTE in bgp-policy.js)
+	lab.file[machine.name + "/etc/frr/frr.conf"] += redistributeLines(machine, "rip", effectiveBgp(machine, bgpAs).policies);
 
 	//Free conf
 	if (machine.routing.rip.free && machine.routing.rip.free != "")
@@ -169,7 +166,7 @@ function makeRouterRipFrr(machine, lab){
 	lab.file[machine.name + "/etc/frr/frr.conf"] += "\n";
 }
 
-function makeRouterOspfFrr(machine, lab){
+function makeRouterOspfFrr(machine, lab, bgpAs){
 	lab.file[machine.name + "/etc/frr/daemons"] += "ospfd=yes\n";
 	lab.file[machine.name + "/etc/frr/frr.conf"] += "router ospf\n";
 	for (let m /* non trasformare in un for... of */ in machine.routing.ospf.network) {
@@ -178,15 +175,7 @@ function makeRouterOspfFrr(machine, lab){
 		if (machine.routing.ospf.stub[m] && machine.routing.ospf.stub[m]!="")
 			lab.file[machine.name + "/etc/frr/frr.conf"] += "\tarea " + machine.routing.ospf.area[m] + " stub\n";
 	}
-	if (machine.routing.ospf.en && machine.routing.ospf.connected) {
-		lab.file[machine.name + "/etc/frr/frr.conf"] += "\tredistribute connected\n";
-	}
-	if (machine.routing.ospf.en && machine.routing.ospf.rip) {
-		lab.file[machine.name + "/etc/frr/frr.conf"] += "\tredistribute rip\n";
-	}
-	if (machine.routing.ospf.en && machine.routing.ospf.bgp) {
-		lab.file[machine.name + "/etc/frr/frr.conf"] += "\tredistribute bgp\n";
-	}
+	lab.file[machine.name + "/etc/frr/frr.conf"] += redistributeLines(machine, "ospf", effectiveBgp(machine, bgpAs).policies);
 
 	//Free conf
 	if (machine.routing.ospf.free && machine.routing.ospf.free != "")
@@ -205,17 +194,22 @@ function makeBgpConfFrr(router, lab, bgpAs) {
 	if (router.routing.bgp.noNetworkImportCheck)
 		lab.file[router.name + "/etc/frr/frr.conf"] += "\tno bgp network import-check\n";
 
+	// manual policies + the auto-generated ones that are applied
+	let bgp = effectiveBgp(router, bgpAs);
+
 	// Inserimento tutte le Network su cui annunciare BGP
 	for (let network of router.routing.bgp.network) {
 		if (network && network != "") {
 			lab.file[router.name + "/etc/frr/frr.conf"] += "\tnetwork " + network + "\n";
 		}
 	}
+	lab.file[router.name + "/etc/frr/frr.conf"] += redistributeLines(router, "bgp", bgp.policies);
 
 	router.routing.bgp.remote.forEach(function (remote) {
 		if (remote && remote.neighbor != "" && remote.as != "") {
 			//Aggiungo il remote-as
 			lab.file[router.name + "/etc/frr/frr.conf"] += "\tneighbor " + remote.neighbor + " remote-as " + remote.as + "\n";
+			lab.file[router.name + "/etc/frr/frr.conf"] += bgpNeighborSessionLines(remote);
 
 			//Aggiungo la descrizione
 			if ((remote.description) && remote.description != "") {
@@ -225,7 +219,6 @@ function makeBgpConfFrr(router, lab, bgpAs) {
 	});
 
 	//Policy dei neighbor (manuali + generate dai modelli e applicate): dopo tutti i remote-as, altrimenti vengono ignorate
-	let bgp = effectiveBgp(router, bgpAs);
 	lab.file[router.name + "/etc/frr/frr.conf"] += bgpNeighborPolicyLines(bgp);
 
 	//Free conf
@@ -292,30 +285,19 @@ function makeRouterQuagga(machine, lab, bgpAs) {
 
 			if (machine.routing.bgp.en) makeBgpConfQuagga(machine, lab, bgpAs);
 
-			//nb: mantenere l'ordine
-			if (machine.routing.rip.en && machine.routing.rip.connected) {
-				lab.file[machine.name + "/etc/zebra/ripd.conf"] += "\tredistribute connected\n";
-			}
-			if (machine.routing.ospf.en && machine.routing.ospf.connected) {
-				lab.file[machine.name + "/etc/zebra/ospfd.conf"] += "\tredistribute connected\n";
-			}
-			if (machine.routing.rip.en && machine.routing.rip.ospf) {
-				lab.file[machine.name + "/etc/zebra/ripd.conf"] += "\tredistribute ospf\n";
-			}
-			if (machine.routing.rip.en && machine.routing.rip.bgp) {
-				lab.file[machine.name + "/etc/zebra/ripd.conf"] += "\tredistribute bgp\n";
-			}
-			if (machine.routing.ospf.en && machine.routing.ospf.rip) {
-				lab.file[machine.name + "/etc/zebra/ospfd.conf"] += "\tredistribute rip\n";
-			}
-			if (machine.routing.ospf.en && machine.routing.ospf.bgp) {
-				lab.file[machine.name + "/etc/zebra/ospfd.conf"] += "\tredistribute bgp\n";
+			//nb: mantenere l'ordine (REDISTRIBUTE in bgp-policy.js); every daemon reads only its own file:
+			//the route-maps of its redistribute statements (and their lists) are defined there too
+			for (let p of ["rip", "ospf"]) {
+				if (!machine.routing[p].en) continue;
+				let file = machine.name + "/etc/zebra/" + p + "d.conf", policies = effectiveBgp(machine, bgpAs).policies;
+				lab.file[file] += redistributeLines(machine, p, policies)
+					+ bgpPolicyDefinitions({ policies: redistributePolicies(machine, [p], policies) }, "quagga");
 			}
 
 			//nb: i costi vanno qui alla fine
 			if (machine.routing.ospf.en) {
 				for (let interface of machine.routing.ospf.if) {
-					if (interface.cost != "" && interface.cost) {
+					if (interface && interface.cost != "" && interface.cost) {	// null: no cost on that interface (sparse array from the form)
 						lab.file[machine.name + "/etc/zebra/ospfd.conf"] += "interface eth" + interface.interface + "\n";
 						lab.file[machine.name + "/etc/zebra/ospfd.conf"] += "\tospf cost " + interface.cost + "\n";
 					}
@@ -353,12 +335,15 @@ function makeBgpConfQuagga(router, lab, bgpAs) {
 		// Inserimento nome AS
 		+ "router bgp " + router.routing.bgp.as + "\n\n";
 
+	let bgp = effectiveBgp(router, bgpAs);
+
 	// Inserimento tutte le Network su cui annunciare BGP
 	for (let network of router.routing.bgp.network) {
 		if (network && network != "") {
 			lab.file[router.name + "/etc/zebra/bgpd.conf"] += "\tnetwork " + network + "\n";
 		}
 	}
+	lab.file[router.name + "/etc/zebra/bgpd.conf"] += redistributeLines(router, "bgp", bgp.policies);
 
 	lab.file[router.name + "/etc/zebra/bgpd.conf"] += "\n";
 
@@ -366,6 +351,7 @@ function makeBgpConfQuagga(router, lab, bgpAs) {
 		if (remote && remote.neighbor != "" && remote.as != "") {
 			//Aggiungo il remote-as
 			lab.file[router.name + "/etc/zebra/bgpd.conf"] += "\tneighbor " + remote.neighbor + " remote-as " + remote.as + "\n";
+			lab.file[router.name + "/etc/zebra/bgpd.conf"] += bgpNeighborSessionLines(remote);
 
 			//Aggiungo la descrizione
 			if ((remote.description) && remote.description != "") {
@@ -375,7 +361,6 @@ function makeBgpConfQuagga(router, lab, bgpAs) {
 	});
 
 	//Policy dei neighbor (manuali + generate dai modelli e applicate): dopo tutti i remote-as, altrimenti vengono ignorate
-	let bgp = effectiveBgp(router, bgpAs);
 	lab.file[router.name + "/etc/zebra/bgpd.conf"] += bgpNeighborPolicyLines(bgp);
 
 	//Free conf
@@ -427,6 +412,9 @@ function makeStaticRouting(netkit, lab){
 					lab.file[machine.name + ".startup"] += "ip address add "+interface.ip+" dev eth" + interface.eth.number+"\n";
 				}
 			}
+			// the course labs use lo:0; with either, iproute2 puts the address on lo (no lo:1 label is created)
+			if (loopbackIp(machine))
+				lab.file[machine.name + ".startup"] += "ip address add " + loopbackIp(machine) + "/32 dev lo:1\n";
 
 			for (let gateway of machine.gateways.gw) {
 				if (gateway.gw && gateway.gw != "") {

@@ -141,7 +141,7 @@
 				<script src="src/lab-generator/bgp-policy.js"></script>
 				<script src="src/lab-generator/bgp-as.js"></script>
 				<script src="src/lab-generator/lint.js"></script>
-				<script src="src/lab-generator/bgp-sim.js"></script>
+				<script src="src/lab-generator/routing-sim.js"></script>
 				<script src="src/lab-generator/models/model.js"></script>
 				<script src="src/lab-generator/make.js"></script>
 
@@ -248,6 +248,9 @@
 								<div id="{{machine._uid}}" class="anchor-id"></div>
 								<datalist id="peers-{{mIdx}}">
 									<option data-ng-repeat="p in suggest.peers[mIdx]" value="{{p.value}}">{{p.label}}</option>
+								</datalist>
+								<datalist id="loopbacks-{{mIdx}}">
+									<option data-ng-repeat="p in suggest.loopbacks[mIdx]" value="{{p.value}}">{{p.label}}</option>
 								</datalist>
 								<datalist id="gateways-{{mIdx}}">
 									<option data-ng-repeat="p in suggest.gateways[mIdx]" value="{{p.value}}">{{p.label}}</option>
@@ -450,7 +453,14 @@
 										<option value="frr">FRR</option>
 										<option value="quagga">Quagga</option>
 									</select>
-									<br><br>
+									<p>
+										<label class="plain"><input type="checkbox" title="loopback"
+											data-ng-model="machine.routing.loopback.en" data-ng-change="graphChanged()" /> Insert loopback</label>
+										<input type="text" class="form-control" placeholder="2.2.2.2" title="always /32: ip address add &lt;ip&gt;/32 dev lo:1"
+											data-ng-show="machine.routing.loopback.en" data-ng-change="graphChanged()" data-ng-model-options="{allowInvalid: true}"
+											pattern="((^|\.)((25[0-5])|(2[0-4]\d)|(1\d\d)|([1-9]?\d))){4}(/32)?$"
+											data-ng-model="machine.routing.loopback.ip" />
+									</p>
 									<span>Routing protocols:</span>
 									<p>
 										<input title="en" type="checkbox" value="router"
@@ -481,17 +491,15 @@
 												class="form-control" list="lab-networks"
 												data-ng-model="machine.routing.rip.route[$index]" />
 										</div>
-										<div>
-											<input title="redistributeo" type="checkbox" value="1"
-												data-ng-model="machine.routing.rip.ospf" /> redistribute ospf
-										</div>
-										<div>
-											<input title="redistributeb" type="checkbox" value="1"
-												data-ng-model="machine.routing.rip.bgp" /> redistribute bgp
-										</div>
-										<div>
-											<input title="redistributec" type="checkbox" value="1"
-												data-ng-model="machine.routing.rip.connected" /> redistribute connected
+										<div class="form-inline" data-ng-repeat="src in REDISTRIBUTE.rip">
+											<label class="plain"><input type="checkbox" title="redistribute {{src}}"
+												data-ng-model="machine.routing.rip[src]"
+												data-ng-change="redistToggle(machine.routing.rip, src)" /> redistribute {{src}}</label>
+											<select class="form-control input-sm" title="route-map of redistribute {{src}}"
+												data-ng-show="machine.routing.rip[src]" data-ng-model="machine.routing.rip.rmap[src]"
+												data-ng-options="p.id as p.name for p in policiesOfType(machine, 'route-map')">
+												<option value="">no route-map</option>
+											</select>
 										</div>
 										<div>
 										<label data-ng-show="machine.routingSoftware == 'quagga'">Directly in ripd.conf:</label>
@@ -529,17 +537,15 @@
 											<input title="stub" type="checkbox" value="1"
 												data-ng-model="machine.routing.ospf.stub[$index]" /> stub?
 										</div>
-										<div>
-											<input title="redistributer" type="checkbox" value="1"
-												data-ng-model="machine.routing.ospf.rip" /> redistribute rip
-										</div>
-										<div>
-											<input title="redistributeb" type="checkbox" value="1"
-												data-ng-model="machine.routing.ospf.bgp" /> redistribute bgp
-										</div>
-										<div>
-											<input title="redistributec" type="checkbox" value="1"
-												data-ng-model="machine.routing.ospf.connected" /> redistribute connected
+										<div class="form-inline" data-ng-repeat="src in REDISTRIBUTE.ospf">
+											<label class="plain"><input type="checkbox" title="redistribute {{src}}"
+												data-ng-model="machine.routing.ospf[src]"
+												data-ng-change="redistToggle(machine.routing.ospf, src)" /> redistribute {{src}}</label>
+											<select class="form-control input-sm" title="route-map of redistribute {{src}}"
+												data-ng-show="machine.routing.ospf[src]" data-ng-model="machine.routing.ospf.rmap[src]"
+												data-ng-options="p.id as p.name for p in policiesOfType(machine, 'route-map')">
+												<option value="">no route-map</option>
+											</select>
 										</div>
 										<label>Cost: </label>
 										<div data-ng-repeat="o in machine.interfaces.if">
@@ -595,6 +601,16 @@
 												class="form-control" list="lab-networks"
 												data-ng-model="machine.routing.bgp.network[$index]" />
 										</div>
+										<div class="form-inline" data-ng-repeat="src in REDISTRIBUTE.bgp">
+											<label class="plain"><input type="checkbox" title="redistribute {{src}}"
+												data-ng-model="machine.routing.bgp[src]"
+												data-ng-change="redistToggle(machine.routing.bgp, src)" /> redistribute {{src}}</label>
+											<select class="form-control input-sm" title="route-map of redistribute {{src}}"
+												data-ng-show="machine.routing.bgp[src]" data-ng-model="machine.routing.bgp.rmap[src]"
+												data-ng-options="p.id as p.name for p in policiesOfType(machine, 'route-map')">
+												<option value="">no route-map</option>
+											</select>
+										</div>
 										<span class="btn btn-success" data-ng-click="addBgpNeighbor(machine)">Add
 											Neighbor</span>
 										<span class="btn btn-danger" data-ng-click="removeBgpNeighbor(machine)"
@@ -604,11 +620,29 @@
 											<label>Neighbor (empty to omit): </label>
 											<input type="text" placeholder="0.0.0.0"
 												pattern="((^|\.)((25[0-5])|(2[0-4]\d)|(1\d\d)|([1-9]?\d))){4}$"
-												class="form-control" list="peers-{{mIdx}}"
+												class="form-control" list="{{bremote.loopback ? 'loopbacks-' : 'peers-'}}{{mIdx}}"
+												data-ng-change="fillDescription(mIdx, bremote)"
 												data-ng-model="machine.routing.bgp.remote[$index].neighbor" />
 											<label>Remote-AS: </label>
 											<input type="text" placeholder="0" pattern="^[0-9]*$" class="form-control"
 												data-ng-model="machine.routing.bgp.remote[$index].as" />
+											<p data-ng-show="isIbgp(machine, bremote)">
+												<label class="plain" title="iBGP session between loopbacks: update-source (own loopback) and next-hop-self">
+													<input type="checkbox" data-ng-model="bremote.loopback"
+														data-ng-disabled="!loopbackIp(machine) && !bremote.loopback"
+														data-ng-change="peerViaLoopback(machine, mIdx, bremote)" /> Peer via loopback</label>
+												<small class="policy-note" data-ng-hide="loopbackIp(machine)">(insert a loopback on this router first)</small>
+											</p>
+											<label>Update-source: </label>
+											<select class="form-control" title="update-source"
+												data-ng-model="bremote.updateSource"
+												data-ng-options="o.value as o.label for o in suggest.own[mIdx]">
+												<option value="">-</option>
+											</select>
+											<p>
+												<label class="plain"><input type="checkbox" title="next-hop-self"
+													data-ng-model="bremote.nextHopSelf" /> next-hop-self</label>
+											</p>
 											<label>Description: </label>
 											<input type="text" title="description" class="form-control"
 												data-ng-model="machine.routing.bgp.remote[$index].description" />
@@ -617,6 +651,18 @@
 													data-ng-model="machine.routing.bgp.remote[$index].defaultOriginate" />
 												default-originate
 											</p>
+										</div>
+										<div data-ng-if="ebgpRed[mIdx].applicable">
+											<label class="plain" title="FRR redistributes the iBGP routes too: only the routes whose next hop is on a peering LAN go into RIP/OSPF">
+												<input type="checkbox" data-ng-model="machine.routing.bgp.ebgpToIgp" />
+												Redistribute eBGP routes into IGP (standard)</label>
+											<div data-ng-show="machine.routing.bgp.ebgpToIgp">
+												<p class="policy-warning" data-ng-repeat="n in ebgpRed[mIdx].notes track by $index">{{n}}</p>
+												<div data-ng-show="ebgpRed[mIdx].preview">
+													<small class="policy-note">Auto-generated from the eBGP neighbors and the interfaces (read-only):</small>
+													<pre class="auto-preview">{{ebgpRed[mIdx].preview}}</pre>
+												</div>
+											</div>
 										</div>
 										<p class="policy-hint">Prefix-lists, access-lists, route-maps and their use on the neighbors: see the row below this machine.</p>
 										<div>
@@ -637,11 +683,12 @@
 						</tr>
 
 						<!-- BGP POLICIES of the router above (full width) -->
-						<tr data-ng-repeat-end data-ng-show="machine.type == 'router' && machine.routing.bgp.en">
+						<tr data-ng-repeat-end data-ng-show="hasPolicies(machine)">
 							<td colspan="4" class="bgp-policies">
-								<div data-ng-if="machine.type == 'router' && machine.routing.bgp.en"
+								<div data-ng-if="hasPolicies(machine)"
 									data-ng-init="newPolicy = {type: 'prefix-list'}">
-									<label>BGP policies of {{machine.name || 'machine ' + machine.row}}</label>
+									<label>Routing policies of {{machine.name || 'machine ' + machine.row}}</label>
+									<p class="policy-note">Used by the BGP neighbors and by the redistribute statements of RIP, OSPF and BGP (route-map dropdown next to each one).</p>
 									<p class="policy-note">
 										Rules are evaluated by increasing sequence number and the first matching rule wins.
 										Every prefix-list, access-list, as-path access-list and route-map ends with an
@@ -732,9 +779,13 @@
 															data-ng-change="m.value = null"
 															data-ng-options="d.match as d.match for d in ROUTE_MAP_MATCHES"></select>
 														<select class="form-control" title="list" data-ng-model="m.value"
+															data-ng-if="matchListType(m.match)"
 															data-ng-options="p.id as p.name for p in policiesOfType(machine, matchListType(m.match))">
 															<option value="">choose a {{matchListType(m.match)}}</option>
 														</select>
+														<input type="text" class="form-control" title="value" required
+															data-ng-if="!matchListType(m.match)" placeholder="{{matchPlaceholder(m.match)}}"
+															data-ng-model="m.value" />
 														<button type="button" class="btn btn-danger btn-sm" title="remove match"
 															data-ng-click="rule.matches.splice($index, 1)">&times;</button>
 													</div>
@@ -762,6 +813,7 @@
 										</div>
 									</div>
 
+									<div data-ng-show="machine.routing.bgp.en">
 									<h4 class="policy-type">Policies applied to the neighbors</h4>
 									<p class="policy-note">
 										At most one policy of each kind per direction: a second one would overwrite the first.
@@ -824,9 +876,10 @@
 										routes coming from the same neighbor AS and is not passed on to other ASes. Custom sets the values
 										(local-pref empty = the value of the policy model).
 									</p>
+									</div>
 
 									<!-- generated by the AS relationships, the policy model and the preferences -->
-									<div class="auto-policies" data-ng-show="auto[mIdx].length">
+									<div class="auto-policies" data-ng-show="machine.routing.bgp.en && auto[mIdx].length">
 										<h4 class="policy-type">Auto-generated policies
 											<button type="button" class="btn btn-success btn-sm"
 												data-ng-click="applyAllAuto(auto[mIdx])">Apply all</button>
@@ -1005,22 +1058,22 @@
 						<button type="button" class="btn btn-default" title="Zoom out" onclick="zoomNetwork(0.8)">&minus;</button>
 						<button type="button" class="btn btn-default" title="Show the whole lab" onclick="network.fit()">Fit</button>
 					</div>
-					<label class="btn btn-default" style="margin: 0 0 0 6px;" title="Simulate BGP on the lab configuration and show how traffic moves">
-						<input type="checkbox" data-ng-model="sim.on" data-ng-change="simToggle()"> BGP Mode
+					<label class="btn btn-default" style="margin: 0 0 0 6px;" title="Simulate the routing of the lab (connected, static, RIP, OSPF, BGP, redistribution) and show how traffic moves">
+						<input type="checkbox" data-ng-model="sim.on" data-ng-change="simToggle()"> Routing Mode
 					</label>
 					<span class="text-muted">&nbsp;Fixed layout (on once the graph settles): place the machines, they stay where you drop them; collision domains sit between their machines, interfaces and labels next to them (drag one to shift it). Untick it to let physics move everything, Reset to start over. Mouse wheel zooms, drag the background to pan.</span>
 				</div>
 				<div style="display: flex; height: calc(100% - 320px);">
 				<div id="mynetwork" style="flex: 1; min-width: 0; height: 100%; border: 1px solid lightgray;"></div>
 
-				<!-- BGP MODE (logic in bgp-sim.js) -->
-				<div class="bgp-sim" data-ng-if="sim.on">
+				<!-- ROUTING MODE (logic in routing-sim.js) -->
+				<div class="routing-sim" data-ng-if="sim.on">
 					<p class="text-muted">{{SIM_NOTE}}</p>
 					<div class="form-inline">
 						<label>Source
 							<select class="form-control input-sm" data-ng-model="sim.source" data-ng-change="simRun()">
 								<option value="">All routers</option>
-								<option data-ng-repeat="n in simRouters" value="{{n}}">{{n}}</option>
+								<option data-ng-repeat="n in simMachineNames" value="{{n}}">{{n}}</option>
 							</select>
 						</label>
 						<label>Destination
@@ -1029,7 +1082,7 @@
 						</label>
 					</div>
 					<!-- a machine name in Destination: its addresses, click one to trace towards it -->
-					<div data-ng-repeat="m in simView.machines" class="bgp-sim-dest">
+					<div data-ng-repeat="m in simView.machines" class="routing-sim-dest">
 						<b>{{m.name}}</b>
 						<div data-ng-repeat="a in m.addrs">
 							<a href="" data-ng-click="simSetDest(a.ip)">{{a.dev}} {{a.cidr}}</a>
@@ -1062,12 +1115,16 @@
 							AS-path {{t.routeAses.join(' ')}}: {{t.valley.text}}</p>
 						<p data-ng-if="t.expected" data-ng-class="t.expected.ok ? 'text-success' : 'text-danger'">Expected path: {{t.expected.text}}</p>
 						<table class="table table-condensed">
-							<tr><th>#</th><th>Router</th><th>AS</th><th>Matched prefix</th><th>Next hop</th><th>AS-path</th><th>LocPrf</th><th>MED</th><th>Why</th></tr>
-							<tr data-ng-repeat="h in t.hops" data-ng-class="{ danger: t.expected && !t.expected.ok && !t.expected.byAs && t.expected.index == $index }"
-								data-ng-click="simSelect(h.m)" title="click: BGP table of {{h.m}}" style="cursor: pointer;">
-								<td>{{$index + 1}}</td><td>{{h.m}}</td><td>{{h.as}}</td><td>{{h.prefix}} <small class="text-muted">{{h.type}}</small></td>
+							<tr><th>#</th><th>Router</th><th>AS</th><th title="the protocol of the route used: C connected, S static, R RIP, O OSPF, B-ext eBGP, B-int iBGP">Proto</th>
+								<th title="administrative distance">AD</th><th>Matched prefix</th><th>Next hop</th><th>AS-path</th><th>LocPrf</th><th>MED</th><th>Why</th></tr>
+							<tr data-ng-repeat-start="h in t.hops" data-ng-class="{ danger: t.expected && !t.expected.ok && !t.expected.byAs && t.expected.index == $index, warning: h.pitfall }"
+								data-ng-click="simSelect(h.m)" title="click: routing table of {{h.m}}" style="cursor: pointer;">
+								<td>{{$index + 1}}</td><td>{{h.m}}</td><td>{{h.as}}</td><td><b>{{h.code}}</b></td><td>{{h.ad}}</td><td>{{h.prefix}}</td>
 								<td>{{h.nh}}<span data-ng-if="h.nh != h.via"> via {{h.via}}</span> &rarr; {{h.next}}</td>
 								<td>{{h.path}}</td><td>{{h.lp}}</td><td>{{h.med}}</td><td>{{h.reason}}</td>
+							</tr>
+							<tr data-ng-repeat-end data-ng-if="h.pitfall" class="warning">
+								<td></td><td colspan="10"><b>Administrative distance:</b> {{h.pitfall}}</td>
 							</tr>
 						</table>
 					</div>
@@ -1077,7 +1134,8 @@
 						<tr><th>Source</th><th>Result</th><th>Path</th><th>Valley-free</th></tr>
 						<tr data-ng-repeat="t in simView.traces" data-ng-click="simTraceSource(t.src)" title="click: hop by hop from {{t.src}}" style="cursor: pointer;">
 							<td>{{t.src}}</td>
-							<td data-ng-class="t.delivered ? 'text-success' : 'text-danger'">{{t.delivered ? 'delivered to ' + t.end : t.fail}}</td>
+							<td data-ng-class="t.delivered ? 'text-success' : 'text-danger'">{{t.delivered ? 'delivered to ' + t.end : t.fail}}
+								<div data-ng-if="t.pitfall" class="text-warning" title="{{t.pitfall}}">IGP beats iBGP at {{t.pitfallAt}}</div></td>
 							<td>{{t.route}}</td>
 							<td data-ng-class="{ 'text-danger': t.valley.status == 'invalid' }">{{t.valley ? t.valley.status : ''}}</td>
 						</tr>
@@ -1105,17 +1163,41 @@
 						</table>
 					</div>
 
-					<!-- show ip bgp of the router clicked on the graph or in the hop table -->
+					<!-- routing table and BGP table of the router clicked on the graph or in the hop table -->
 					<div class="form-inline">
-						<label title="also: click a router on the graph or a row of the hop table">show ip bgp on
+						<label title="also: click a router on the graph or a row of the hop table">Router
 							<select class="form-control input-sm" data-ng-model="sim.selected" data-ng-change="simRun()">
 								<option value="">(none)</option>
-								<option data-ng-repeat="n in simBgpRouters" value="{{n}}">{{n}}</option>
+								<option data-ng-repeat="n in simRouters" value="{{n}}">{{n}}</option>
 							</select>
 						</label>
 					</div>
-					<div data-ng-if="sim.selected">
-						<p><b>show ip bgp on {{sim.selected}}</b> <a href="" data-ng-click="simSelect('')">close</a>
+					<div data-ng-if="sim.selected" class="routing-sim-router">
+					<div data-ng-if="simRib">
+						<p><b>show ip route on {{sim.selected}}</b> <a href="" data-ng-click="simSelect('')">close</a>
+							<small class="text-muted">(&gt; selected: the lowest administrative distance; then the longest prefix match decides)</small></p>
+						<table class="table table-condensed bgp-table">
+							<tr><th></th><th>Proto</th><th>Network</th><th>AD</th><th>Next Hop</th><th>From</th><th>Why</th></tr>
+							<tbody data-ng-repeat="p in simRib.rows">
+								<tr data-ng-repeat="r in p.routes" data-ng-class="{ 'text-muted': !r.selected, warning: p.pitfall && r.selected }">
+									<td><b>{{r.selected ? '>' : ''}}</b></td><td>{{r.code}}</td><td>{{$first ? p.prefix : ''}}</td><td>{{r.ad}}</td><td>{{r.nh}}</td>
+									<td class="wrap">{{r.what}}</td><td>{{r.reason}}</td>
+								</tr>
+								<tr data-ng-if="p.pitfall" class="warning"><td></td><td colspan="6"><b>Administrative distance:</b> {{p.pitfall}}</td></tr>
+							</tbody>
+						</table>
+						<div data-ng-if="simRib.redist.length">
+							<p><b>Redistributed by {{sim.selected}}</b></p>
+							<table class="table table-condensed bgp-table">
+								<tr><th>Into</th><th>Network</th><th>Proto</th><th>Result</th></tr>
+								<tr data-ng-repeat="r in simRib.redist" data-ng-class="{ 'text-muted': !r.ok }">
+									<td>{{r.into}}</td><td>{{r.prefix}}</td><td>{{r.code}}</td><td>{{r.ok ? 'redistributed' : 'not redistributed'}}: {{r.text}}</td>
+								</tr>
+							</table>
+						</div>
+					</div>
+					<div>
+						<p><b>show ip bgp on {{sim.selected}}</b>
 							<span data-ng-if="!simTable" class="text-muted"> &middot; it does not run BGP</span></p>
 						<table class="table table-condensed bgp-table" data-ng-if="simTable">
 							<tr><th></th><th>Network</th><th>Next Hop</th><th>Metric</th><th>LocPrf</th><th>Path</th><th>From</th><th>Why</th></tr>
@@ -1127,7 +1209,31 @@
 							</tbody>
 						</table>
 					</div>
+					</div>
 
+					<!-- every machine pings every address of the lab (the reply too): click a cell for hop by hop -->
+					<details class="routing-sim-reach" data-ng-if="simReach.total">
+						<summary>Reachability: <span class="reach-ok-text">{{simReach.count.ok}} answered</span>,
+							<span>{{simReach.count.oneway}} one-way</span>, <span class="reach-fail-text">{{simReach.count.fail}} unreachable</span>
+							of {{simReach.total}} pings</summary>
+						<p class="text-muted">
+							<span class="reach-cell reach-ok">&#10003;</span> reply received
+							<span class="reach-cell reach-oneway">&rarr;</span> delivered, reply lost or sent to another machine with the same address (anycast)
+							<span class="reach-cell reach-fail">&#10007;</span> not delivered
+							<span class="reach-cell reach-self">&middot;</span> own address
+							&middot; rows: source, columns: destination address. Hover a cell for the reason, click it for hop by hop.</p>
+						<div class="reach-scroll">
+						<table>
+							<tr><th></th><th data-ng-repeat="c in simReach.cols" data-ng-class="{ 'reach-first': c.first }" title="{{c.m}} {{c.dev}} {{c.label}}">
+								<span>{{c.m}} {{c.dev}}</span></th></tr>
+							<tr data-ng-repeat="r in simReach.rows">
+								<th>{{r.m}}</th>
+								<td data-ng-repeat="x in r.cells track by $index" class="reach-cell reach-{{x.status}}" data-ng-class="{ 'reach-first': simReach.cols[$index].first }"
+									title="{{x.text}}" data-ng-click="x.status != 'self' && simPing(r.m, simReach.cols[$index].label)">{{ {ok: '\u2713', oneway: '\u2192', fail: '\u2717', self: '\u00b7'}[x.status] }}</td>
+							</tr>
+						</table>
+						</div>
+					</details>
 					<details>
 						<summary>Sessions ({{simResult.sessions.length}}, {{simSessionsDown()}} down): mark one down to test the backup</summary>
 						<div data-ng-repeat="s in simResult.sessions">
